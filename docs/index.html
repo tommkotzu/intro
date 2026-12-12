@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Agency Intro</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=JetBrains+Mono:wght@400&display=swap">
+<style>
+  :root { --bg:#F4F5F7; --text:#16181C; --muted:#4A4D53; --faint:#73777E; --line:#D9DBDF; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #0E0F11; font-family: 'Inter', Helvetica, Arial, sans-serif; color: var(--text); }
+
+  /* login */
+  #login { position: fixed; inset: 0; display: grid; place-items: center; background: var(--bg); padding: 24px; }
+  #login form { width: min(420px, 100%); display: flex; flex-direction: column; gap: 16px; }
+  #login .mark { font-size: 15px; font-weight: 600; letter-spacing: .02em; margin: 0 0 24px; }
+  #login h1 { font-size: 40px; line-height: 1.1; letter-spacing: -1px; margin: 0; font-weight: 600; }
+  #login p { margin: 0; color: var(--muted); font-size: 16px; line-height: 1.5; }
+  #login input[type=password] { font: inherit; font-size: 18px; padding: 14px 16px; border: 1px solid #A9ACB2; border-radius: 10px; background: #fff; color: var(--text); outline: none; }
+  #login input[type=password]:focus { border-color: var(--text); box-shadow: 0 0 0 3px rgba(22,24,28,.12); }
+  #login label.remember { display: flex; gap: 8px; align-items: center; font-size: 14px; color: var(--muted); }
+  #login button { font: inherit; font-size: 17px; font-weight: 600; padding: 14px 16px; border: 0; border-radius: 10px; background: var(--text); color: var(--bg); cursor: pointer; }
+  #login button:disabled { opacity: .6; cursor: progress; }
+  #login .err { color: #B3261E; min-height: 1.5em; font-size: 15px; }
+
+  /* deck */
+  #viewer { position: fixed; inset: 0; display: none; overflow: hidden; }
+  #viewer.on { display: block; }
+  #stage { position: absolute; left: 50%; top: 50%; width: 1920px; height: 1080px; transform-origin: 0 0; }
+  #stage section.slide { position: absolute; inset: 0; width: 1920px; height: 1080px; overflow: hidden; display: none; margin: 0; }
+  #stage section.slide.active { display: block; animation: slide-in .45s ease both; }
+  /* like the Slides editor: a pinned child is placed relative to its div (zero specificity, so deck rules win) */
+  :where(#stage section.slide div) { position: relative; }
+  :where(#stage section.slide) :is(img, video) { display: block; }
+  :where(#stage section.slide) video { object-fit: cover; }
+  #stage h1, #stage h2, #stage h3, #stage p { margin: 0; }
+  @keyframes slide-in { from { opacity: 0; } to { opacity: 1; } }
+
+  #bar { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; padding: 6px; border-radius: 999px; background: rgba(22,24,28,.78); color: #F4F5F7; font-size: 14px; transition: opacity .3s; backdrop-filter: blur(8px); }
+  #bar.idle { opacity: 0; pointer-events: none; }
+  #bar button { font: inherit; color: inherit; background: none; border: 0; padding: 8px 12px; border-radius: 999px; cursor: pointer; }
+  #bar button:hover { background: rgba(255,255,255,.12); }
+  #bar .count { min-width: 64px; text-align: center; font-variant-numeric: tabular-nums; }
+  #loading { position: absolute; right: 18px; bottom: 22px; color: rgba(244,245,247,.7); font-size: 13px; }
+</style>
+</head>
+<body>
+
+<div id="login">
+  <form autocomplete="on">
+    <p class="mark">THOMAS MAYER</p>
+    <h1>This deck is private.</h1>
+    <p>Enter the password you were given to open it.</p>
+    <input type="text" name="username" value="deck" autocomplete="username" hidden>
+    <input id="pw" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Password" required autofocus>
+    <label class="remember"><input id="remember" type="checkbox"> Remember on this device</label>
+    <button id="go" type="submit">Open</button>
+    <p class="err" id="err" role="alert"></p>
+  </form>
+</div>
+
+<div id="viewer">
+  <div id="stage"></div>
+  <div id="bar">
+    <button id="prev" aria-label="Previous slide">←</button>
+    <span class="count" id="count"></span>
+    <button id="next" aria-label="Next slide">→</button>
+    <button id="fs" aria-label="Full screen">⛶</button>
+  </div>
+  <div id="loading"></div>
+</div>
+
+<script>
+(() => {
+  const STORE = 'deck-key';
+  const $ = id => document.getElementById(id);
+  const MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', svg: 'image/svg+xml', mp4: 'video/mp4', webm: 'video/webm' };
+  let key, slides = [], current = 0;
+
+  // ---------- crypto ----------
+  const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  async function decrypt(buf) {
+    const iv = buf.slice(0, 12), data = buf.slice(12);
+    return crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, data);
+  }
+  let build = '';   // changes with every build, so browsers never show a stale deck
+  const getMeta = async () => { const m = await (await fetch('meta.json', { cache: 'no-store' })).json(); build = m.build || ''; return m; };
+  async function fetchDecrypt(path) {
+    const r = await fetch(path + (build ? '?v=' + build : ''));
+    if (!r.ok) throw new Error(path + ': ' + r.status);
+    return decrypt(new Uint8Array(await r.arrayBuffer()));
+  }
+  async function deriveKey(password, meta) {
+    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: b64(meta.salt), iterations: meta.iterations },
+      base, { name: 'AES-GCM', length: 256 }, true, ['decrypt']);
+  }
+  async function saveKey(remember) {
+    const raw = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.exportKey('raw', key))));
+    sessionStorage.setItem(STORE, raw);
+    if (remember) localStorage.setItem(STORE, raw);
+  }
+  async function loadSavedKey() {
+    const raw = sessionStorage.getItem(STORE) || localStorage.getItem(STORE);
+    if (!raw) return null;
+    return crypto.subtle.importKey('raw', b64(raw), { name: 'AES-GCM' }, true, ['decrypt']);
+  }
+
+  // ---------- media ----------
+  const urls = new Map();
+  function media(name) {
+    if (!urls.has(name)) {
+      urls.set(name, fetchDecrypt('m/' + name + '.enc').then(buf =>
+        URL.createObjectURL(new Blob([buf], { type: MIME[name.split('.').pop()] || '' }))));
+    }
+    return urls.get(name);
+  }
+  async function loadSlideMedia(i) {
+    const s = slides[i]; if (!s || s.dataset.loaded) return;
+    s.dataset.loaded = '1';
+    const jobs = [];
+    s.querySelectorAll('[data-enc-src],[data-enc-poster]').forEach(el => {
+      if (el.dataset.encPoster) jobs.push(media(el.dataset.encPoster).then(u => { el.poster = u; }));
+      if (el.dataset.encSrc) jobs.push(media(el.dataset.encSrc).then(u => {
+        el.src = u;
+        if (el.tagName === 'VIDEO' && slides[current] === s) el.play().catch(() => {});
+      }));
+    });
+    await Promise.allSettled(jobs);
+  }
+  async function preloadAll() {
+    const order = [current, current + 1, current - 1, ...slides.keys()];
+    let done = 0;
+    for (const i of order) {
+      if (i < 0 || i >= slides.length || slides[i].dataset.loaded) continue;
+      $('loading').textContent = `Loading… ${++done}`;
+      await loadSlideMedia(i);
+    }
+    $('loading').textContent = '';
+  }
+
+  // ---------- viewer ----------
+  function fit() {
+    const s = Math.min(innerWidth / 1920, innerHeight / 1080);
+    $('stage').style.transform = `scale(${s}) translate(-50%, -50%)`;
+  }
+  function decodeEmbed(b) { return new TextDecoder().decode(b64(b)); }
+  function show(i, push = true) {
+    i = Math.max(0, Math.min(slides.length - 1, i));
+    const old = slides[current];
+    if (old && old !== slides[i]) {
+      old.classList.remove('active');
+      old.querySelectorAll('video').forEach(v => v.pause());
+      old.querySelectorAll('iframe.embed').forEach(f => f.removeAttribute('srcdoc'));
+    }
+    current = i;
+    const s = slides[i];
+    s.classList.remove('active'); void s.offsetWidth; s.classList.add('active');
+    s.querySelectorAll('iframe.embed').forEach(f => { f.srcdoc = decodeEmbed(f.dataset.embed); });
+    s.querySelectorAll('video').forEach(v => { if (v.src) { v.currentTime = 0; v.play().catch(() => {}); } });
+    loadSlideMedia(i); loadSlideMedia(i + 1);
+    $('count').textContent = `${i + 1} / ${slides.length}`;
+    if (push) history.replaceState(null, '', '#slide-' + (i + 1));
+  }
+  const fromHash = () => { const m = location.hash.match(/slide-(\d+)/); return m ? +m[1] - 1 : 0; };
+
+  let idleT;
+  function wake() { $('bar').classList.remove('idle'); clearTimeout(idleT); idleT = setTimeout(() => $('bar').classList.add('idle'), 2500); }
+
+  function startViewer(html) {
+    $('stage').innerHTML = html;
+    slides = [...$('stage').querySelectorAll('section.slide')];
+    $('login').remove();
+    $('viewer').classList.add('on');
+    fit(); addEventListener('resize', fit);
+    current = Math.max(0, Math.min(slides.length - 1, fromHash()));
+    show(current, false);
+    preloadAll();
+    wake();
+
+    addEventListener('keydown', e => {
+      if (['ArrowRight', 'PageDown', ' ', 'Enter'].includes(e.key)) { e.preventDefault(); show(current + 1); }
+      else if (['ArrowLeft', 'PageUp', 'Backspace'].includes(e.key)) { e.preventDefault(); show(current - 1); }
+      else if (e.key === 'Home') show(0);
+      else if (e.key === 'End') show(slides.length - 1);
+      else if (e.key === 'f' || e.key === 'F') toggleFs();
+      wake();
+    });
+    $('stage').addEventListener('click', e => {
+      if (e.target.closest('a')) return;
+      show(e.clientX > innerWidth / 3 ? current + 1 : current - 1);
+    });
+    $('prev').onclick = () => show(current - 1);
+    $('next').onclick = () => show(current + 1);
+    $('fs').onclick = toggleFs;
+    addEventListener('mousemove', wake);
+    addEventListener('hashchange', () => show(fromHash(), false));
+    let tx = null;
+    addEventListener('touchstart', e => { tx = e.touches[0].clientX; wake(); }, { passive: true });
+    addEventListener('touchend', e => {
+      if (tx === null) return; const dx = e.changedTouches[0].clientX - tx; tx = null;
+      if (Math.abs(dx) > 40) show(dx < 0 ? current + 1 : current - 1);
+    });
+  }
+  function toggleFs() {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen?.();
+  }
+
+  // ---------- start ----------
+  async function open() {
+    await getMeta();
+    const html = new TextDecoder().decode(await fetchDecrypt('deck.enc'));
+    startViewer(html);
+  }
+  (async () => {
+    try { key = await loadSavedKey(); if (key) { await open(); return; } }
+    catch { sessionStorage.removeItem(STORE); localStorage.removeItem(STORE); key = null; }
+  })();
+
+  $('login').querySelector('form').addEventListener('submit', async e => {
+    e.preventDefault();
+    $('go').disabled = true; $('err').textContent = ''; $('go').textContent = 'Opening…';
+    try {
+      if (location.protocol === 'file:') throw new Error('this page has to be opened from a web address, not as a file. Run “python3 -m http.server -d docs 8000” in the repo and open http://localhost:8000');
+      const meta = await getMeta();
+      const typed = $('pw').value.trim();
+      let html;
+      for (const pw of new Set([typed, typed.toLowerCase()])) {
+        key = await deriveKey(pw, meta);
+        try { html = new TextDecoder().decode(await fetchDecrypt('deck.enc')); break; }
+        catch (e) { if (!(e instanceof DOMException)) throw e; }
+      }
+      if (html === undefined) throw new DOMException('bad password', 'OperationError');
+      await saveKey($('remember').checked);
+      startViewer(html);
+    } catch (err) {
+      $('err').textContent = err instanceof DOMException ? 'That password didn’t work. Try again.' : 'Couldn’t load the deck: ' + err.message;
+      $('go').disabled = false; $('go').textContent = 'Open'; $('pw').select();
+    }
+  });
+})();
+</script>
+</body>
+</html>
