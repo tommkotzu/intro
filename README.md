@@ -1,4 +1,4 @@
-# Agency Intro (password-protected)
+# Intro (password-protected)
 
 A slide deck hosted on GitHub Pages behind a password. Everything published
 (the slides, every image and video) is encrypted with AES-256-GCM. The browser
