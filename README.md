@@ -40,3 +40,5 @@ who downloads the encrypted files can try passwords offline, so keep it long
 (the key derivation is PBKDF2-SHA256 with 600,000 rounds, which slows that down).
 
 Slides marked as skipped in the deck (`<section … hidden>`) are left out of the build, and so is the media only they use.
+
+Edited media: the Robotic hero video (`3838271b….mp4`) starts 3 s later than in the deck, and its poster is the new first frame. The untouched files are in `src/originals/`. Re-downloading that video from the deck undoes the trim.

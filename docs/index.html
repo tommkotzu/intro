@@ -118,15 +118,19 @@
     }
     return urls.get(name);
   }
-  async function loadSlideMedia(i) {
-    const s = slides[i]; if (!s || s.dataset.loaded) return;
+  const loading = new Map();
+  function loadSlideMedia(i) {
+    const s = slides[i]; if (!s) return Promise.resolve();
+    if (!loading.has(s)) loading.set(s, loadSlideMediaNow(s));
+    return loading.get(s);
+  }
+  async function loadSlideMediaNow(s) {
     s.dataset.loaded = '1';
     const jobs = [];
     s.querySelectorAll('[data-enc-src],[data-enc-poster]').forEach(el => {
       if (el.dataset.encPoster) jobs.push(media(el.dataset.encPoster).then(u => { el.poster = u; }));
       if (el.dataset.encSrc) jobs.push(media(el.dataset.encSrc).then(u => {
         el.src = u;
-        if (el.tagName === 'VIDEO' && slides[current] === s) el.play().catch(() => {});
       }));
     });
     await Promise.allSettled(jobs);
@@ -140,6 +144,25 @@
       await loadSlideMedia(i);
     }
     $('loading').textContent = '';
+  }
+
+  // All videos on a slide start together, from the top, and loop.
+  let playToken = 0;
+  async function playSlide(s) {
+    const token = ++playToken;
+    const vids = [...s.querySelectorAll('video')];
+    if (!vids.length) return;
+    await loadSlideMedia(slides.indexOf(s));
+    await Promise.all(vids.filter(v => v.src).map(v => new Promise(res => {
+      v.loop = true; v.muted = true; v.preload = 'auto';
+      if (v.readyState >= 3) return res();
+      v.addEventListener('canplay', res, { once: true });
+      v.addEventListener('error', res, { once: true });
+      v.load();
+    })));
+    if (token !== playToken || slides[current] !== s) return;
+    vids.forEach(v => { v.currentTime = 0; });
+    vids.forEach(v => v.play().catch(() => {}));
   }
 
   // ---------- viewer ----------
@@ -160,8 +183,7 @@
     const s = slides[i];
     s.classList.remove('active'); void s.offsetWidth; s.classList.add('active');
     s.querySelectorAll('iframe.embed').forEach(f => { f.srcdoc = decodeEmbed(f.dataset.embed); });
-    s.querySelectorAll('video').forEach(v => { if (v.src) { v.currentTime = 0; v.play().catch(() => {}); } });
-    loadSlideMedia(i); loadSlideMedia(i + 1);
+    playSlide(s); loadSlideMedia(i + 1);
     $('count').textContent = `${i + 1} / ${slides.length}`;
     if (push) history.replaceState(null, '', '#slide-' + (i + 1));
   }
